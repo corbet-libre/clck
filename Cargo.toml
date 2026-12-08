@@ -1,6 +1,6 @@
 [package]
 name = "clck-kiosk"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 description = "A Wayland session locker that keeps kiosk outputs live while locking the rest, with PAM unlock"

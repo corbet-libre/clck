@@ -11,6 +11,7 @@ use crate::daemon::{self, ForkRole, ReadyNotifier};
 use crate::diagnostics::Diagnostics;
 use crate::fingerprint::{self, FingerprintPath, Trigger};
 use crate::lockscreen::ClockLockScreen;
+use crate::shmbuf::SurfaceBuffers;
 use crate::socket::{self, SocketState};
 use calloop::{
     channel::{channel, Event as ChanEvent},
@@ -46,8 +47,7 @@ use std::time::{Duration, Instant};
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{
-        wl_keyboard::WlKeyboard, wl_output, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm,
-        wl_surface,
+        wl_keyboard::WlKeyboard, wl_output, wl_pointer::WlPointer, wl_seat::WlSeat, wl_surface,
     },
     Connection, QueueHandle,
 };
@@ -389,6 +389,7 @@ struct Entry {
     height: u32,
     /// The output's scale factor, for the diagnostics. `1` when the compositor never reports one.
     scale: u32,
+    buffers: SurfaceBuffers,
 }
 
 struct Locker {
@@ -501,6 +502,7 @@ impl Locker {
             width: 0,
             height: 0,
             scale,
+            buffers: SurfaceBuffers::default(),
         });
     }
 
@@ -626,9 +628,10 @@ impl Locker {
             self.pool = Some(SlotPool::new(expect, &self.shm).expect("pool"));
         }
         let pool = self.pool.as_mut().unwrap();
-        let (buffer, canvas) = pool
-            .create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888)
-            .expect("buffer");
+        // Both buffers still held by the compositor: skip, the 1 s repaint draws the newest state.
+        let Some((buffer, canvas)) = self.surfaces[idx].buffers.acquire(pool, w, h) else {
+            return;
+        };
         for (dst, s) in canvas
             .as_chunks_mut::<4>()
             .0

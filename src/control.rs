@@ -198,10 +198,10 @@ mod tests {
         );
     }
 
-    const ALLOWED: [&str; 4] = ["content", "control", "lockscreen", "socket"];
+    const ALLOWED: [&str; 5] = ["content", "control", "lockscreen", "shmbuf", "socket"];
 
     /// The first thing a production line reaches that the kiosk side may not: a `crate::`/`super::`/`self::` path that is
-    /// not one of the four modules without lock logic (a brace import or a glob would smuggle another one in, so they
+    /// not one of the modules without lock logic (a brace import or a glob would smuggle another one in, so they
     /// are refused too), or a seat/key/pointer binding, or one of the lock's or the authentication's words.
     fn forbidden_in(line: &str) -> Option<String> {
         let mut rest = line;

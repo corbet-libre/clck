@@ -39,6 +39,7 @@ pub mod kioskd;
 mod locker;
 mod lockscreen;
 mod netpbm;
+mod shmbuf;
 mod socket;
 mod theme;
 

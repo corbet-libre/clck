@@ -21,6 +21,7 @@
 use crate::content::{role_for, AuthState, AuthView, Frame, KioskContent, OutputRole};
 use crate::control::{self, Command, Reply, MAX_LINE};
 use crate::lockscreen::ClockLockScreen;
+use crate::shmbuf::SurfaceBuffers;
 use crate::socket::{self, SocketState};
 use calloop::{
     generic::Generic,
@@ -52,7 +53,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wayland_client::{
     globals::registry_queue_init,
-    protocol::{wl_output, wl_shm, wl_surface},
+    protocol::{wl_output, wl_surface},
     Connection, QueueHandle,
 };
 
@@ -89,6 +90,7 @@ struct Entry {
     name: String,
     width: u32,
     height: u32,
+    buffers: SurfaceBuffers,
 }
 
 struct Kiosk {
@@ -280,6 +282,7 @@ impl Kiosk {
             name,
             width: 0,
             height: 0,
+            buffers: SurfaceBuffers::default(),
         });
     }
 
@@ -310,6 +313,8 @@ impl Kiosk {
         } else {
             self.stop_tick();
             self.remove_surfaces();
+            // Nothing is shown: the pool's memory goes back too (a held buffer outlives its pool in the compositor).
+            self.pool = None;
         }
     }
 
@@ -405,9 +410,8 @@ impl Kiosk {
         let Some(pool) = self.pool.as_mut() else {
             return;
         };
-        let Ok((buffer, canvas)) =
-            pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888)
-        else {
+        // Both buffers still held by the compositor: skip, the next tick or frame draws the newest content.
+        let Some((buffer, canvas)) = self.entries[idx].buffers.acquire(pool, w, h) else {
             return;
         };
         for (dst, s) in canvas

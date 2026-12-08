@@ -187,6 +187,17 @@ latest valid frame is painted while the kiosk is on, else the built-in clock.
 (unknown words ignored, `-f`, `--check-auth`). `kioskd` and `kiosk` are dispatched before the locker's argument loop and never
 reach it.
 
+## Memory — bounded whatever the compositor does
+### MEM-1 — at most two shared-memory buffers per surface
+**GIVEN** the locker or `clck kioskd` painting any surface (a clock tick, a streamed frame, a key press), **THEN** the surface
+holds at most two `wl_shm` buffers of its size: a buffer the compositor has released is reused, and a paint that finds both still
+held is skipped (the next 1 s repaint draws the newest content). A compositor that stops releasing buffers (stopped, stalled
+under memory pressure, waiting on the GPU) leaves the pool at two buffers per surface; `kiosk off` returns kioskd's pool.
+
+Why: a fresh buffer per paint is freed only by the compositor's release, and a pool's memfd only grows. One stall made a
+`clck kioskd` hold 10.65 GiB of shared memory and helped push srv into a global OOM (2026-12-08). A test stops a headless
+compositor and checks the pool.
+
 ## Authentication — the credential and the conversation
 ### AUTH-1 — the password lives only in a zeroizing buffer
 **GIVEN** a user typing a password, **THEN** the bytes land in a buffer that is zeroized on drop, are

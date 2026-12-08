@@ -87,96 +87,145 @@ fn pam(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     v
 }
 
-#[test]
-fn kiosk_on_draws_the_overlay_and_off_removes_it() {
-    let Some(compositor) = have("scroll").or_else(|| have("sway")) else {
-        eprintln!("no scroll/sway: skipped");
-        return;
-    };
-    if have("grim").is_none() {
-        eprintln!("no grim: skipped");
-        return;
-    }
-    let rt = std::env::temp_dir().join(format!("clck-kioskd-e2e-{}", std::process::id()));
-    std::fs::create_dir_all(&rt).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&rt, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let mut guard = Guard(Vec::new(), rt.clone());
-    let cfg = rt.join("config");
-    std::fs::create_dir_all(cfg.join("clck")).unwrap();
-    std::fs::write(
-        cfg.join("clck/config.json"),
-        format!(
-            r#"{{"kiosk_outputs":["HEADLESS-1"],"control_socket_path":"{0}/clck-control.sock","live_socket_path":"{0}/clck-live.sock","socket_path":"{0}/locker.sock"}}"#,
-            rt.display()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        cfg.join("compositor.conf"),
-        "output HEADLESS-1 mode 640x360 pos 0 0\noutput HEADLESS-2 mode 640x360 pos 640 0\n",
-    )
-    .unwrap();
+/// A throwaway headless compositor (outputs HEADLESS-1, the kiosk output, and HEADLESS-2, both 640x360) and `clck kioskd`
+/// on it, in a private `$XDG_RUNTIME_DIR`. `None` (skipped) without scroll/sway and grim.
+struct Session {
+    guard: Guard,
+    rt: PathBuf,
+    cfg: PathBuf,
+    display: &'static str,
+}
 
-    let env = |c: &mut Command| {
-        c.env("XDG_RUNTIME_DIR", &rt)
-            .env("XDG_CONFIG_HOME", &cfg)
+impl Session {
+    fn start(tag: &str) -> Option<Session> {
+        let Some(compositor) = have("scroll").or_else(|| have("sway")) else {
+            eprintln!("no scroll/sway: skipped");
+            return None;
+        };
+        if have("grim").is_none() {
+            eprintln!("no grim: skipped");
+            return None;
+        }
+        let rt = std::env::temp_dir().join(format!("clck-kioskd-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&rt).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&rt, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let cfg = rt.join("config");
+        std::fs::create_dir_all(cfg.join("clck")).unwrap();
+        std::fs::write(
+            cfg.join("clck/config.json"),
+            format!(
+                r#"{{"kiosk_outputs":["HEADLESS-1"],"control_socket_path":"{0}/clck-control.sock","live_socket_path":"{0}/clck-live.sock","socket_path":"{0}/locker.sock"}}"#,
+                rt.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg.join("compositor.conf"),
+            "output HEADLESS-1 mode 640x360 pos 0 0\noutput HEADLESS-2 mode 640x360 pos 640 0\n",
+        )
+        .unwrap();
+        let mut s = Session {
+            guard: Guard(Vec::new(), rt.clone()),
+            rt,
+            cfg,
+            display: "wayland-0",
+        };
+        let mut comp = Command::new(compositor);
+        comp.arg("-c").arg(s.cfg.join("compositor.conf"));
+        comp.env("WLR_BACKENDS", "headless")
+            .env("WLR_LIBINPUT_NO_DEVICES", "1")
+            .env("WLR_RENDERER", "pixman")
+            .env("WLR_HEADLESS_OUTPUTS", "2");
+        // Its own process group: the compositor may run under a wrapper (dbus-run-session), and the stall test stops the
+        // whole group.
+        std::os::unix::process::CommandExt::process_group(&mut comp, 0);
+        s.env(&mut comp);
+        s.guard.0.push(comp.spawn().unwrap());
+        let rt = s.rt.clone();
+        wait("the compositor's socket", || {
+            rt.join("wayland-1").exists() || rt.join("wayland-0").exists()
+        });
+        if rt.join("wayland-1").exists() {
+            s.display = "wayland-1";
+        }
+        let mut kd = Command::new(env!("CARGO_BIN_EXE_clck"));
+        kd.arg("kioskd");
+        s.env(&mut kd);
+        kd.env("WAYLAND_DISPLAY", s.display);
+        s.guard.0.push(kd.spawn().unwrap());
+        wait("the control socket", || {
+            rt.join("clck-control.sock").exists()
+        });
+        Some(s)
+    }
+
+    fn env(&self, c: &mut Command) {
+        c.env("XDG_RUNTIME_DIR", &self.rt)
+            .env("XDG_CONFIG_HOME", &self.cfg)
             .env_remove("SWAYSOCK")
             .env_remove("I3SOCK")
             .env_remove("WAYLAND_DISPLAY")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-    };
-    let mut comp = Command::new(compositor);
-    comp.arg("-c").arg(cfg.join("compositor.conf"));
-    comp.env("WLR_BACKENDS", "headless")
-        .env("WLR_LIBINPUT_NO_DEVICES", "1")
-        .env("WLR_RENDERER", "pixman")
-        .env("WLR_HEADLESS_OUTPUTS", "2");
-    env(&mut comp);
-    guard.0.push(comp.spawn().unwrap());
-    wait("the compositor's socket", || {
-        rt.join("wayland-1").exists() || rt.join("wayland-0").exists()
-    });
-    let display = if rt.join("wayland-1").exists() {
-        "wayland-1"
-    } else {
-        "wayland-0"
-    };
+    }
 
-    let clck = env!("CARGO_BIN_EXE_clck");
-    let mut kd = Command::new(clck);
-    kd.arg("kioskd");
-    env(&mut kd);
-    kd.env("WAYLAND_DISPLAY", display);
-    guard.0.push(kd.spawn().unwrap());
-    wait("the control socket", || {
-        rt.join("clck-control.sock").exists()
-    });
+    /// The compositor's process group (it and any wrapper around it).
+    fn compositor_group(&self) -> u32 {
+        self.guard.0[0].id()
+    }
 
-    let kiosk = |arg: &str| -> (bool, String) {
-        let mut c = Command::new(clck);
+    fn kioskd_pid(&self) -> u32 {
+        self.guard.0[1].id()
+    }
+
+    /// `clck kiosk <arg>`: whether it succeeded, and its reply.
+    fn kiosk(&self, arg: &str) -> (bool, String) {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_clck"));
         c.args(["kiosk", arg]);
-        env(&mut c);
-        c.env("WAYLAND_DISPLAY", display).stdout(Stdio::piped());
+        self.env(&mut c);
+        c.env("WAYLAND_DISPLAY", self.display)
+            .stdout(Stdio::piped());
         let o = c.output().unwrap();
         (
             o.status.success(),
             String::from_utf8_lossy(&o.stdout).into_owned(),
         )
-    };
-    let shot = |name: &str, output: &str| -> usize {
-        let f = rt.join(format!("{name}.ppm"));
+    }
+
+    fn shot(&self, name: &str, output: &str) -> PathBuf {
+        let f = self.rt.join(format!("{name}.ppm"));
         let mut g = Command::new("grim");
         g.args(["-t", "ppm", "-o", output]).arg(&f);
-        env(&mut g);
-        g.env("WAYLAND_DISPLAY", display);
+        self.env(&mut g);
+        g.env("WAYLAND_DISPLAY", self.display);
         assert!(g.status().unwrap().success(), "grim {name}");
-        painted(&f)
+        f
+    }
+}
+
+impl Drop for Session {
+    /// The whole compositor group goes, a stopped one too (a failed stall test must not leave a stopped compositor
+    /// behind under its wrapper).
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", self.compositor_group())])
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+#[test]
+fn kiosk_on_draws_the_overlay_and_off_removes_it() {
+    let Some(session) = Session::start("e2e") else {
+        return;
     };
+    let rt = session.rt.clone();
+    let kiosk = |arg: &str| session.kiosk(arg);
+    let shot = |name: &str, output: &str| painted(&session.shot(name, output));
 
     let (ok, out) = kiosk("status");
     assert!(ok && out.contains(r#""kiosk":"off""#), "{out}");
@@ -227,5 +276,76 @@ fn kiosk_on_draws_the_overlay_and_off_removes_it() {
     let (ok, out) = kiosk("off");
     assert!(ok && out.contains(r#""kiosk":"off""#), "{out}");
     wait("the overlay to go", || shot("c1", "HEADLESS-1") == 0);
-    drop(guard);
+    drop(session);
+}
+
+/// The bytes of a process's `wl_shm` pools: the sizes of its memfds.
+fn shm_pool_bytes(pid: u32) -> u64 {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let target = std::fs::read_link(e.path()).ok()?;
+            target
+                .to_string_lossy()
+                .starts_with("/memfd:")
+                .then(|| std::fs::metadata(e.path()).ok().map(|m| m.len()))
+                .flatten()
+        })
+        .sum()
+}
+
+fn signal_group(pgid: u32, sig: &str) {
+    assert!(Command::new("kill")
+        .args([sig, "--", &format!("-{pgid}")])
+        .status()
+        .unwrap()
+        .success());
+}
+
+/// A compositor that releases no buffer (here: stopped) must not make the daemon allocate a new one per repaint. Before the
+/// bound, every 1 s tick and every streamed frame took a fresh surface-sized slot that only the compositor's release
+/// freed, and the pool's memfd only grows: 10.65 GiB of shared memory on srv after a stall (2026-12-08). Now the kiosk
+/// surface holds at most two buffers, and it repaints with the newest frame once the compositor runs again.
+#[test]
+fn a_stalled_compositor_does_not_grow_the_buffer_pool() {
+    let Some(session) = Session::start("stall") else {
+        return;
+    };
+    let (ok, out) = session.kiosk("on");
+    assert!(ok && out.contains(r#""kiosk":"on""#), "{out}");
+    wait("the overlay", || {
+        painted(&session.shot("before", "HEADLESS-1")) > 0
+    });
+    let buffer = 640 * 360 * 4;
+    let kd = session.kioskd_pid();
+    assert!(shm_pool_bytes(kd) <= 2 * buffer);
+
+    let mut client = UnixStream::connect(session.rt.join("clck-live.sock")).unwrap();
+    signal_group(session.compositor_group(), "-STOP");
+    // Five clock ticks and twenty frames, none of them released while the compositor is stopped.
+    for i in 0..20u8 {
+        client
+            .write_all(&pam(640, 360, [i * 10, 200, 0, 255]))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let held = shm_pool_bytes(kd);
+    signal_group(session.compositor_group(), "-CONT");
+    assert!(
+        held <= 2 * buffer,
+        "the pool grew to {held} bytes while the compositor held the buffers (two are {})",
+        2 * buffer
+    );
+
+    client.write_all(&pam(640, 360, [0, 0, 255, 255])).unwrap();
+    wait("the newest frame after the stall", || {
+        pixel(&session.shot("after", "HEADLESS-1"), 320, 180) == [0, 0, 255]
+    });
+    assert!(shm_pool_bytes(kd) <= 2 * buffer);
+    let (ok, out) = session.kiosk("off");
+    assert!(ok && out.contains(r#""kiosk":"off""#), "{out}");
+    wait("the pool to be returned while off", || {
+        shm_pool_bytes(kd) == 0
+    });
 }
