@@ -1,11 +1,11 @@
-# nixlock — behaviour contract
+# clck — behaviour contract
 Review this INSTEAD of the code. Every entry is decidable from outside the process: a situation, an
 observable outcome, the failure it prevents, and the boundary next to it.
 
-**Why one repo, and one sentence.** nixlock is a session locker whose outputs do not all play the
+**Why one repo, and one sentence.** clck is a session locker whose outputs do not all play the
 same role: designated **kiosk** outputs stay a live, CPU-rendered display (a dashboard, or the
 shipped clock) with no password affordance, while every other **Session** output is a PAM lock
-screen. The security is `ext-session-lock`'s (the compositor enforces the lock); nixlock's job is to
+screen. The security is `ext-session-lock`'s (the compositor enforces the lock); clck's job is to
 split outputs by role without ever weakening that lock. Almost every entry below is a way of saying
 one thing: *a kiosk display, a dashboard failure, a locker crash, or a swaylock-shaped CLI must never
 be a way past the lock.*
@@ -14,7 +14,7 @@ Ids are machine-read (`### <ID> — <title>`, id is the first token) and stable.
 
 ## Locking — the compositor holds the guarantee, not us
 ### LOCK-1 — no `ext-session-lock` ⇒ fail loud, never a half-locked desktop
-**GIVEN** a compositor that does not advertise `ext_session_lock_manager_v1`, **THEN** nixlock exits
+**GIVEN** a compositor that does not advertise `ext_session_lock_manager_v1`, **THEN** clck exits
 non-zero before painting anything, names the missing protocol, and does NOT fall back to a
 layer-shell / top-layer surface that merely looks like a lock.
 
@@ -23,27 +23,27 @@ compositor can be told to close it, a crash reveals the desktop. `ext-session-lo
 that makes the lock a compositor-*enforced* state. The most dangerous outcome is the plausible one: a
 best-effort overlay that is pixel-identical to a real lock and is not one. Refusing is the safe answer.
 
-Not: nixlock never implements its own locking via keyboard-grab + a top layer as a "better than
+Not: clck never implements its own locking via keyboard-grab + a top layer as a "better than
 nothing" fallback. Nothing-that-says-so beats something-that-lies.
 
 ### LOCK-2 — the locker dying leaves the session LOCKED
-**GIVEN** nixlock crashes, is killed, or its render loop panics while the session is locked, **THEN**
+**GIVEN** clck crashes, is killed, or its render loop panics while the session is locked, **THEN**
 the compositor keeps every output locked (ext-session-lock's defined behaviour when the lock client
 dies without a clean unlock) and the session is not revealed.
 
 Why: the guarantee must not depend on the locker staying alive. The protocol hands the compositor the
 fail-secure role precisely so a bug in the locker cannot open the screen -- a locker is the one
-program whose *crash* must be safe. This is only true if nixlock never takes an action that would let
+program whose *crash* must be safe. This is only true if clck never takes an action that would let
 its own death unlock the screen.
 
-Not: nixlock sends the compositor's unlock request on exactly one path -- a PAM success from the
+Not: clck sends the compositor's unlock request on exactly one path -- a PAM success from the
 password service, or (when configured) from the fingerprint service (`SESSION-1`, `SESSION-2`) --
 and on no other: not a signal, not a timeout, not exit, not a panic handler, not a fingerprint
 child that merely ended.
 
 ### LOCK-3 — every output advertised while locked receives a lock surface
 **GIVEN** the compositor confirms the session lock while no outputs exist, or an output is added,
-removed, renamed, or rescaled after lock acquisition, **THEN** nixlock creates, updates, or destroys
+removed, renamed, or rescaled after lock acquisition, **THEN** clck creates, updates, or destroys
 the corresponding lock surface immediately. A later Session output shows the password screen and a
 later Kiosk output stays input-inert; neither can become an invisible locked output.
 
@@ -52,7 +52,7 @@ outputs may not return until resume. Snapshotting outputs only once at lock acqu
 compositor correctly locked but with no client surface to paint or focus, so the user sees neither a
 password field nor the unlocked desktop and has no normal way to authenticate.
 
-Not: a zero-output lock is not an error and must not unlock or delay suspend. nixlock holds the
+Not: a zero-output lock is not an error and must not unlock or delay suspend. clck holds the
 compositor lock, watches the output lifecycle, and paints each output whenever it appears.
 
 ## Kiosk — a live display that is never an escape
@@ -71,7 +71,7 @@ Not: the kiosk never receives input to "interact with the dashboard." It renders
 ### KIOSK-2 — kiosk content failure ⇒ that output falls back to the lock screen
 **GIVEN** a kiosk output's content panics, produces no frame, or (the out-of-process path -- see
 `DISPLAY-1`) its streaming client sends nothing usable, **THEN** that output reverts to a known-safe
-fallback (nixlock's own clock, or -- the deeper safety net, a paint result whose byte count still
+fallback (clck's own clock, or -- the deeper safety net, a paint result whose byte count still
 disagrees with the surface after that -- the Session lock screen), the other outputs are unaffected,
 and the session stays locked.
 
@@ -87,37 +87,37 @@ the lock down with it.
 **GIVEN** a `Kiosk` output, **THEN** it displays the most recently accepted frame from the kiosk
 display socket if one exists -- 1:1 when the frame's size equals the output's, otherwise scaled to
 fit (aspect ratio preserved, centred, the rest black) -- and otherwise -- no client has ever
-connected, no frame has arrived yet, or the client has disconnected -- shows nixlock's own built-in
+connected, no frame has arrived yet, or the client has disconnected -- shows clck's own built-in
 clock. Never a blank output, a frozen last frame past a disconnect, or a torn/partial buffer.
 
-Why: this generalizes `KIOSK-2` to a client that lives in a whole separate process nixlock does not
+Why: this generalizes `KIOSK-2` to a client that lives in a whole separate process clck does not
 control at all. A dashboard process can crash, hang, or simply not have started yet; the kiosk
 output's failure mode must still be "falls back to something known-safe," exactly as an in-process
 content failure already had to. The client renders at a size of its own choosing and is never told
 the output's; a frame of another size is still the dashboard, so it is fitted rather than refused.
 
-Not: nixlock does not retain or replay the last frame from a client that is no longer connected --
+Not: clck does not retain or replay the last frame from a client that is no longer connected --
 a disconnect clears back to the clock immediately, not on some later timeout.
 
 ### DISPLAY-2 — the socket is display-only; it can never unlock or accept input
-**GIVEN** any byte nixlock reads off the kiosk display socket, **THEN** it is used for exactly one
+**GIVEN** any byte clck reads off the kiosk display socket, **THEN** it is used for exactly one
 purpose -- validated, then blitted as pixels to the `Kiosk` output -- and never reaches the
 password buffer, the auth state machine, or the compositor's unlock call. `SESSION-1` remains the
 only gate, entirely unaware the socket exists.
 
 Why: a second channel that can influence unlock, even indirectly, would BE the lock's weak point --
-so the socket is deliberately one-directional (nixlock writes nothing on it) and content-blind:
-nixlock parses only the image header (`DISPLAY-4`) to size and validate a frame, and only converts
+so the socket is deliberately one-directional (clck writes nothing on it) and content-blind:
+clck parses only the image header (`DISPLAY-4`) to size and validate a frame, and only converts
 the pixels (alpha premultiplication, scaling to fit), never interprets them. A test reads the socket
 and image-decoder sources and fails on any mention of the authentication or the unlock call.
 
-Not: nixlock never executes, evaluates, or forwards anything a kiosk client sends. A reverse channel
+Not: clck never executes, evaluates, or forwards anything a kiosk client sends. A reverse channel
 (input events flowing client-ward, so a streamed dashboard could itself be interactive) is a
 plausible future addition and is deliberately NOT built here -- it would need its own accounting
 against `KIOSK-1` before it could exist at all.
 
 ### DISPLAY-3 — only the accepted locker may publish the kiosk socket
-**GIVEN** a second nixlock process starts while the compositor is already locked by a live nixlock
+**GIVEN** a second clck process starts while the compositor is already locked by a live clck
 process, **THEN** the compositor rejects the duplicate before it unlinks, replaces, or otherwise
 touches the active locker's kiosk socket. The original socket remains reachable and its dashboard
 client keeps streaming.
@@ -127,13 +127,13 @@ lock. Unix socket cleanup is destructive: unlinking the pathname does not stop t
 listener, but makes it unreachable; when the rejected duplicate exits, clients see a dead socket
 pathname and `ECONNREFUSED` even though the original process is healthy.
 
-Not: merely requesting an `ext-session-lock` is not ownership. nixlock resolves the configured
+Not: merely requesting an `ext-session-lock` is not ownership. clck resolves the configured
 socket path during startup but does not unlink or bind it until the compositor emits the confirmed
 `locked` event. A rejected process exits through `finished` without publishing a socket.
 
 ### DISPLAY-4 — frames are Netpbm PAM images, from this user only, bounded
 **GIVEN** a connection to a kiosk frame socket (the locker's `socket_path`, default
-`$XDG_RUNTIME_DIR/clck.sock`, or `clck kioskd`'s live socket, `KIOSKD-4`), **THEN** nixlock sends
+`$XDG_RUNTIME_DIR/clck.sock`, or `clck kioskd`'s live socket, `KIOSKD-4`), **THEN** clck sends
 nothing on it and reads a stream of Netpbm PAM (`P7`) images: `TUPLTYPE RGB_ALPHA` with `DEPTH 4`
 (straight alpha, premultiplied on receipt) or `TUPLTYPE RGB` with `DEPTH 3`, `MAXVAL 255`, `WIDTH`
 and `HEIGHT` each `1..=8192` with at most 64 MiB of pixels, a header of at most 1 KiB, then exactly `WIDTH * HEIGHT * DEPTH`
@@ -143,10 +143,10 @@ first byte has arrived is not complete within 10 s. While no kiosk output exists
 and discarded. One client at a time: a new connection replaces the previous one.
 
 Why: a standard format that any program, netpbm's own tools included, can write, instead of a private
-wire only one client speaks. The limits bound what a client can make nixlock allocate or wait for;
+wire only one client speaks. The limits bound what a client can make clck allocate or wait for;
 the same-user rule keeps the socket the session's own whatever the runtime directory's permissions.
 
-Not: nixlock never negotiates a size or reports its output's geometry, and never tries to
+Not: clck never negotiates a size or reports its output's geometry, and never tries to
 resynchronize a stream past an image it refused.
 
 ## Kiosk without a lock — `clck kioskd`, a display that is never a second locker
@@ -209,7 +209,7 @@ leak is the one it is most tempted to -- a debug line, an `auth failed for "<inp
 retained "last try." The zeroizing buffer is the whole defence; an error string that interpolates the
 attempt defeats it silently.
 
-Not: nixlock keeps no password history and holds no cleartext beyond the single in-flight attempt.
+Not: clck keeps no password history and holds no cleartext beyond the single in-flight attempt.
 
 ### AUTH-2 — PAM runs off the render loop; the display never stalls during auth
 **GIVEN** a submitted password while a kiosk dashboard (or the default clock) is animating, **THEN**
@@ -221,11 +221,11 @@ lock screen that freezes every visible output on each attempt looks *crashed*, w
 hold the power button to get past it. A kiosk display that stutters on every keypress also stops being
 the live panel it was put there to be.
 
-Not: nixlock does not spawn an unbounded worker per keystroke; at most one auth attempt is in flight,
+Not: clck does not spawn an unbounded worker per keystroke; at most one auth attempt is in flight,
 and the render loop owns the frame clock regardless of what auth is doing.
 
 ### AUTH-3 — an unknown or missing PAM service fails closed, and names itself
-**GIVEN** a `pam_service` that names no configured PAM service on the host, **THEN** nixlock treats
+**GIVEN** a `pam_service` that names no configured PAM service on the host, **THEN** clck treats
 every authentication as a failure -- never a success, never a fallback to `login`/`other` -- and its
 diagnostic names the missing service.
 
@@ -233,7 +233,7 @@ Why: a lock that cannot find its own auth policy must DENY, not admit. Silently 
 service authenticates against a policy nobody chose for the lock, and "it let me in because its config
 was missing" is the worst possible failure for a lock screen.
 
-Not: nixlock never guesses a service name and never substitutes a default PAM stack for the one it was
+Not: clck never guesses a service name and never substitutes a default PAM stack for the one it was
 told to use.
 
 ## Session — the one gate
@@ -253,11 +253,11 @@ re-shows the indicator (`COMPAT-1`) without touching auth state. Its handler sto
 returns; asserted against the handler's own source, so giving it auth state fails the build.
 
 ### SESSION-2 — the fingerprint is an optional PARALLEL path that can only add a PAM-gated way in
-**GIVEN** `fingerprint_pam_service` is unset (the default), **THEN** nixlock behaves exactly as without
+**GIVEN** `fingerprint_pam_service` is unset (the default), **THEN** clck behaves exactly as without
 this entry: no child process, no pointer binding, no extra output. **GIVEN** it names a DEDICATED
 service -- `clck-<lowercase>`, a root-owned file in `/etc/pam.d` that nobody else can write, that the
 locker can read, with an `auth` line, and not `pam_service` -- **THEN** while locked
-nixlock keeps at most one fingerprint attempt running: armed when the compositor confirms the lock,
+clck keeps at most one fingerprint attempt running: armed when the compositor confirms the lock,
 again by key or pointer input when none is running, and by a display coming back (an output that
 appears after the lock, a resume from suspend). Each attempt is a separate PAM transaction (auth
 only) in a child process -- a re-exec of the locker with an empty environment, only stdio, and a
@@ -275,7 +275,7 @@ process that holds the lock and the password buffer (`LOCK-2`). Arming only at l
 keeps the reader idle through a long locked night.
 
 Not: never a second factor and never a replacement for the password; never sudo, login, polkit or
-the keyring (nixlock uses only its own dedicated service). Never a stock service: the name comes
+the keyring (clck uses only its own dedicated service). Never a stock service: the name comes
 from the user's own config file, and whatever the service's stack accepts WITHOUT a prompt unlocks
 the moment the lock is taken -- so only a `clck-` service the host created for this may be named,
 and it should hold the fingerprint module alone (`auth required pam_fprintd.so max-tries=1
@@ -285,7 +285,7 @@ that end at once (no reader, no fprintd, no enrolled print, fprintd refusing the
 attempts killed at the deadline turn the path off until the next lock; an attempt that simply timed
 out (nobody touched the reader) re-arms only on new input. Never an unlock on a child's exit status
 alone, a signal, a timeout, or a missing service: a missing, malformed, unreadable, or stock service
-leaves nixlock password-only and is never replaced by PAM's `other` (`AUTH-3`). `pkill -USR1` aimed
+leaves clck password-only and is never replaced by PAM's `other` (`AUTH-3`). `pkill -USR1` aimed
 at the locker does not cancel an attempt. Not stronger than the reader: a match-on-chip sensor on
 Linux has no host-verified secure channel, and someone with physical access to the machine can
 attack the sensor itself; the finger is convenience for a lock screen, never a gate for anything
@@ -308,40 +308,40 @@ or PAM message text. Debugging must not turn the most credential-sensitive proce
 into a credential recorder.
 
 ## Compatibility — the contract swayidle already speaks
-### COMPAT-1 — swaylock-CLI compatible; `-f` daemonizes AFTER the lock is held; stays named `nixlock`
-**GIVEN** swayidle invoking `nixlock -f`, **THEN** the process stays named `nixlock` (so
-`pkill -USR1 nixlock` reaches it), and `SIGUSR1` is HANDLED: never fatal, and it repaints -- re-showing
+### COMPAT-1 — swaylock-CLI compatible; `-f` daemonizes AFTER the lock is held; stays named `clck`
+**GIVEN** swayidle invoking `clck -f`, **THEN** the process stays named `clck` (so
+`pkill -USR1 clck` reaches it), and `SIGUSR1` is HANDLED: never fatal, and it repaints -- re-showing
 the password indicator -- within one repaint tick (<=1s), touching no auth state. The fork happens
 before any worker thread is created, but the parent does not return until the compositor confirms
 that the child holds the session lock. A startup failure closes that readiness channel and makes the
 parent fail rather than claiming an unsecured session is ready.
 
 Why SIGUSR1 is called out as a guarantee and not a nicety: its default disposition is TERMINATE, and
-the fleet's swayidle line ends `unlock 'pkill -USR1 nixlock'`. With no handler installed that signal
+a typical swayidle line ends `unlock 'pkill -USR1 clck'`. With no handler installed that signal
 killed the locker, and by `LOCK-2` the compositor then holds every output locked with no client left
 to take a password -- the "lockout that bricks the session" `SESSION-1` forbids, reachable by the one
 signal the desk is actually wired to send.
 Per-host values it cannot receive on that command line -- kiosk outputs, kiosk command, PAM service,
-fingerprint PAM service -- come from `$XDG_CONFIG_HOME/nixlock/config.json`, because swayidle only ever appends `-f`.
+fingerprint PAM service -- come from `$XDG_CONFIG_HOME/clck/config.json`, because swayidle only ever appends `-f`.
 
 Why: the fleet's idle daemon treats the locker as a black box it calls `<cmd> -f` and signals by
-process name. Being a faithful drop-in for that contract is what lets nixlock replace swaylock with
+process name. Being a faithful drop-in for that contract is what lets clck replace swaylock with
 zero swayidle changes -- and the ordering (`-f` daemonizes only after the lock is held) is the part
 that matters for security, since a daemonize-then-lock locker leaves a window where the session is
 already "locked" in the idle daemon's eyes but the screen is not yet covered.
 
-Not: nixlock is not a new idle protocol or a new signalling scheme; it conforms to the existing one,
+Not: clck is not a new idle protocol or a new signalling scheme; it conforms to the existing one,
 and the binary's name is part of the contract, not a cosmetic detail.
 
 ## Non-goals
-- **Not a compositor.** The lock is the compositor's, via `ext-session-lock`; nixlock is the client
+- **Not a compositor.** The lock is the compositor's, via `ext-session-lock`; clck is the client
   (`LOCK-1`).
 - **Not an idle daemon.** swayidle/hypridle own idle timeouts, suspend, and before-sleep locking;
-  nixlock is only ever invoked by them.
+  clck is only ever invoked by them.
 - **Not a bar or status surface** for the unlocked desktop. The kiosk role is a display *while
   locked*. The one exception is `clck kioskd` (`KIOSKD-*`): a separate, deliberately dumb process that
   shows the same kiosk content on the kiosk outputs on command, without a lock.
-- **Not an output/display-layout manager.** nixlock reads connector names; it does not arrange, scale,
+- **Not an output/display-layout manager.** clck reads connector names; it does not arrange, scale,
   or toggle outputs.
 - **Not multi-factor.** A screen lock here is a deliberate low-friction single-factor gate. The
   optional fingerprint (`SESSION-2`) is an alternative to the password, never an additional one.

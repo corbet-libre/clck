@@ -1,6 +1,5 @@
 # experiments
 
-Throwaway trials and the open-questions ledger moved with the locker to
-[corbet-libs/clck](https://github.com/corbet-libs/clck) (`experiments/` there).
+Throwaway trials and the open-questions ledger of the locker belong in this directory. It holds no trials at present.
 
-See the main [README](../README.md) for what this repo still owns.
+See the main [README](../README.md) for what the project does.
